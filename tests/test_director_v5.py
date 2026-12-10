@@ -346,8 +346,12 @@ class DirectorV5Tests(unittest.TestCase):
     def test_mcp_reference_sync_and_v5_schema_bounds(self):
         ref = json.loads((Path(__file__).resolve().parents[1] / 'docs' / 'mcp-tools.json').read_text(encoding='utf-8'))
         tools = {t['name']: t for t in ref['tools']}
-        self.assertEqual(len(tools), 31)
-        for name in ('import_audio', 'compose_video', 'animate_clip', 'configure_audio_mix', 'audit_render'):
+        self.assertEqual(len(tools), 36)
+        for name in (
+            'import_audio', 'import_image', 'compose_video', 'animate_clip',
+            'configure_audio_mix', 'audit_render', 'self_heal_render',
+            'generate_storyboard', 'autopilot_video', 'list_autopilot_runs',
+        ):
             self.assertIn(name, tools)
         for name, tool in tools.items():
             props = tool['inputSchema'].get('properties', {})

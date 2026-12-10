@@ -3,7 +3,7 @@
   "tools": [
     {
       "name": "capabilities",
-      "description": "List supported editing tools, presets, effects, director profiles, and limits.",
+      "description": "List supported editing tools, presets, effects, director profiles, autopilot, and limits.",
       "inputSchema": {
         "properties": {},
         "type": "object",
@@ -44,6 +44,58 @@
         "properties": {
           "path": {
             "description": "Audio track path in media root",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "import_image",
+      "description": "Import a PNG/JPG/WebP image as a cached 30fps Ken Burns motion video asset.",
+      "inputSchema": {
+        "properties": {
+          "path": {
+            "description": "Image path inside media root",
+            "type": "string"
+          },
+          "duration": {
+            "default": 4.0,
+            "description": "Clip duration sec",
+            "maximum": 120.0,
+            "minimum": 0.5,
+            "type": "number"
+          },
+          "preset": {
+            "default": "reels",
+            "description": "Output frame preset",
+            "enum": [
+              "landscape",
+              "portrait",
+              "square",
+              "fhd",
+              "reels"
+            ],
+            "type": "string"
+          },
+          "motion": {
+            "default": "zoom_in",
+            "description": "Ken Burns camera motion",
+            "enum": [
+              "none",
+              "zoom_in",
+              "zoom_out",
+              "pan_left",
+              "pan_right"
+            ],
             "type": "string"
           }
         },
@@ -993,6 +1045,216 @@
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "self_heal_render",
+      "description": "Autonomously audit a completed render, apply QA repairs as child plans, and re-render.",
+      "inputSchema": {
+        "properties": {
+          "job_id": {
+            "description": "Completed render job ID",
+            "type": "string"
+          },
+          "max_rounds": {
+            "default": 2,
+            "description": "Max auto-repair rounds",
+            "maximum": 4,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "preview": {
+            "default": false,
+            "description": "Use half-res preview during healing",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "job_id"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "generate_storyboard",
+      "description": "Generate a validated scene-by-scene storyboard, visual queries, and social metadata pack.",
+      "inputSchema": {
+        "properties": {
+          "topic": {
+            "description": "Video topic or brief",
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          },
+          "script": {
+            "default": "",
+            "description": "Optional custom narration script",
+            "maxLength": 12000,
+            "type": "string"
+          },
+          "director_style": {
+            "default": "viral_reel",
+            "description": "Production style",
+            "enum": [
+              "cinematic",
+              "viral_reel",
+              "tutorial",
+              "documentary",
+              "noir_trailer"
+            ],
+            "type": "string"
+          },
+          "target_seconds": {
+            "default": 25.0,
+            "description": "Target video length sec",
+            "maximum": 600.0,
+            "minimum": 5.0,
+            "type": "number"
+          },
+          "llm_provider": {
+            "default": "auto",
+            "description": "Scriptwriter backend",
+            "enum": [
+              "auto",
+              "offline",
+              "ollama",
+              "openai",
+              "anthropic",
+              "gemini"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "topic"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "autopilot_video",
+      "description": "Autonomously create a complete verified video from a topic: script, TTS, visuals, plan, render, and QA.",
+      "inputSchema": {
+        "properties": {
+          "topic": {
+            "description": "Video topic or brief",
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          },
+          "script": {
+            "default": "",
+            "description": "Optional custom script",
+            "maxLength": 12000,
+            "type": "string"
+          },
+          "director_style": {
+            "default": "viral_reel",
+            "description": "Production style",
+            "enum": [
+              "cinematic",
+              "viral_reel",
+              "tutorial",
+              "documentary",
+              "noir_trailer"
+            ],
+            "type": "string"
+          },
+          "preset": {
+            "default": null,
+            "description": "Optional output preset override",
+            "enum": [
+              "landscape",
+              "portrait",
+              "square",
+              "fhd",
+              "reels"
+            ],
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "target_seconds": {
+            "default": 20.0,
+            "description": "Target length sec",
+            "maximum": 600.0,
+            "minimum": 5.0,
+            "type": "number"
+          },
+          "voice_engine": {
+            "default": "auto",
+            "description": "Voiceover TTS engine",
+            "enum": [
+              "auto",
+              "macos_say",
+              "edge",
+              "openai",
+              "synth"
+            ],
+            "type": "string"
+          },
+          "media_source": {
+            "default": "auto",
+            "description": "Visual sourcing strategy",
+            "enum": [
+              "auto",
+              "local",
+              "pexels",
+              "pixabay",
+              "procedural"
+            ],
+            "type": "string"
+          },
+          "render": {
+            "default": true,
+            "description": "Render preview + closed-loop QA immediately",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "topic"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "list_autopilot_runs",
+      "description": "List recent autonomous autopilot production runs, scores, and output paths.",
+      "inputSchema": {
+        "properties": {
+          "limit": {
+            "default": 20,
+            "description": "Max runs 1–100",
+            "maximum": 100,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "type": "object",
+        "required": []
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
         "openWorldHint": false
       }
     },

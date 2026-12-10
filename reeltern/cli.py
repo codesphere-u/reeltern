@@ -1,9 +1,14 @@
 import argparse
 import json
 from pathlib import Path
+from .autopilot import autopilot_produce, self_heal_job
 from .director import DIRECTOR_STYLES, audit_job_render, compose_plan
 from .effects import CAPTION_STYLES, COLOR_GRADES, FIT_MODES, MOTIONS, TRANSITIONS
 from .engine import Job, doctor, validate
+from .llm_providers import LLM_PROVIDERS
+from .scriptwriter import create_storyboard
+from .sourcing import MEDIA_SOURCES
+from .tts import TTS_ENGINES
 from .workspace import PRESETS
 
 
@@ -69,6 +74,53 @@ def main():
     audit_cmd = sub.add_parser("audit", help="Run exposure, black-frame, and EBU R128 loudness QA on a finished job")
     audit_cmd.add_argument("job_id")
     audit_cmd.add_argument("--workspace", default="reeltern-workspace")
+    heal_cmd = sub.add_parser("heal", help="Autonomously audit, repair, and re-render a completed job until QA passes")
+    heal_cmd.add_argument("job_id")
+    heal_cmd.add_argument("--workspace", default="reeltern-workspace")
+    heal_cmd.add_argument("--max-rounds", type=int, default=2)
+    heal_cmd.add_argument("--preview", action="store_true")
+    sb_cmd = sub.add_parser("storyboard", help="Generate a scene-by-scene storyboard and social metadata pack from a topic")
+    sb_cmd.add_argument("topic")
+    sb_cmd.add_argument("--script", default="")
+    sb_cmd.add_argument("--style", choices=list(DIRECTOR_STYLES), default="viral_reel")
+    sb_cmd.add_argument("--seconds", type=float, default=25.0)
+    sb_cmd.add_argument("--language", default="en")
+    sb_cmd.add_argument("--llm", choices=list(LLM_PROVIDERS), default="auto")
+    sb_cmd.add_argument("--llm-model", default=None)
+    auto_cmd = sub.add_parser("autopilot", help="End-to-end autonomous video production from a topic or script")
+    auto_cmd.add_argument("topic")
+    auto_cmd.add_argument("--script", default="")
+    auto_cmd.add_argument("--script-file", type=Path, default=None)
+    auto_cmd.add_argument("--workspace", default="reeltern-workspace")
+    auto_cmd.add_argument("--style", choices=list(DIRECTOR_STYLES), default="viral_reel")
+    auto_cmd.add_argument("--preset", choices=list(PRESETS), default=None)
+    auto_cmd.add_argument("--formats", default="", help="Comma-separated presets for multi-format batch (e.g. reels,fhd)")
+    auto_cmd.add_argument("--seconds", type=float, default=25.0)
+    auto_cmd.add_argument("--language", default="en")
+    auto_cmd.add_argument("--llm", choices=list(LLM_PROVIDERS), default="auto")
+    auto_cmd.add_argument("--llm-model", default=None)
+    auto_cmd.add_argument("--voice-engine", choices=list(TTS_ENGINES), default="auto")
+    auto_cmd.add_argument("--voice", default="")
+    auto_cmd.add_argument("--voice-rate", type=float, default=1.0)
+    auto_cmd.add_argument("--media-source", choices=list(MEDIA_SOURCES), default="auto")
+    auto_cmd.add_argument("--media-dir", type=Path, default=None)
+    auto_cmd.add_argument("--music", type=Path, default=None)
+    auto_cmd.add_argument("--no-ambient-music", action="store_true")
+    auto_cmd.add_argument("--plan-only", action="store_true", help="Build storyboard, voiceover, and plan without rendering")
+    auto_cmd.add_argument("--preview", action="store_true")
+    auto_cmd.add_argument("--no-self-heal", action="store_true")
+    auto_cmd.add_argument("--max-repair-rounds", type=int, default=2)
+    img_cmd = sub.add_parser("import-image", help="Import a local image as a 30fps Ken Burns motion video clip")
+    img_cmd.add_argument("input", type=Path)
+    img_cmd.add_argument("--duration", type=float, default=4.0)
+    img_cmd.add_argument("--preset", choices=list(PRESETS), default="reels")
+    img_cmd.add_argument("--motion", choices=list(MOTIONS), default="zoom_in")
+    img_cmd.add_argument("--workspace", default="reeltern-workspace")
+    web_cmd = sub.add_parser("web", help="Launch local Web Studio & JSON REST API on localhost")
+    web_cmd.add_argument("--workspace", default="reeltern-workspace")
+    web_cmd.add_argument("--host", default="127.0.0.1")
+    web_cmd.add_argument("--port", type=int, default=8787)
+    web_cmd.add_argument("--media-root", default=None)
     edit = sub.add_parser("edit", help="Create a silence-assisted plan with optional polish, optionally preview/render")
     edit.add_argument("input", type=Path)
     edit.add_argument("--workspace", default="reeltern-workspace")
@@ -184,6 +236,63 @@ def main():
                 print(json.dumps(audit_job_render(ws, renderer, args.job_id), indent=2))
             finally:
                 renderer.close()
+        elif args.command == "heal":
+            from .workspace import Workspace
+            from .render import Renderer
+            ws = Workspace(args.workspace)
+            renderer = Renderer(ws)
+            try:
+                print(json.dumps(self_heal_job(ws, renderer, args.job_id, max_rounds=args.max_rounds, preview=bool(args.preview)), indent=2))
+            finally:
+                renderer.close()
+        elif args.command == "storyboard":
+            sb = create_storyboard(
+                args.topic,
+                script=args.script,
+                style=args.style,
+                target_seconds=args.seconds,
+                language=args.language,
+                llm_provider=args.llm,
+                llm_model=args.llm_model,
+            )
+            print(json.dumps(sb, indent=2))
+        elif args.command == "autopilot":
+            from .workspace import Workspace
+            ws = Workspace(args.workspace)
+            script_text = args.script_file.read_text(encoding='utf-8-sig') if args.script_file else args.script
+            music_id = ws.import_audio(args.music)['id'] if args.music else None
+            formats = [f.strip() for f in args.formats.split(',') if f.strip()] if args.formats else None
+            result = autopilot_produce(
+                ws,
+                args.topic,
+                script=script_text,
+                director_style=args.style,
+                preset=args.preset,
+                formats=formats,
+                target_seconds=args.seconds,
+                language=args.language,
+                llm_provider=args.llm,
+                llm_model=args.llm_model,
+                voice_engine=args.voice_engine,
+                voice=args.voice,
+                voice_rate=args.voice_rate,
+                media_source=args.media_source,
+                media_dir=args.media_dir,
+                music_asset_id=music_id,
+                ambient_music=not args.no_ambient_music,
+                render=not args.plan_only,
+                preview=bool(args.preview),
+                self_heal=not args.no_self_heal,
+                max_repair_rounds=args.max_repair_rounds,
+            )
+            print(json.dumps(result, indent=2))
+        elif args.command == "import-image":
+            from .workspace import Workspace
+            ws = Workspace(args.workspace)
+            print(json.dumps(ws.import_image(args.input, duration=args.duration, preset=args.preset, motion=args.motion), indent=2))
+        elif args.command == "web":
+            from .web_server import serve_web
+            serve_web(args.workspace, host=args.host, port=args.port, media_root=args.media_root)
         elif args.command == "edit":
             from .workspace import Workspace
             from .render import Renderer

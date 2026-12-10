@@ -159,6 +159,30 @@ def clip_video_filters(clip, width, height):
 
 
 def _kinetic_events(cue):
+    word_timings = cue.get('words')
+    if isinstance(word_timings, list) and word_timings:
+        cleaned_items = []
+        for item in word_timings:
+            w = sanitize_ass_text(item.get('word', ''))
+            if w and float(item['end']) > float(item['start']):
+                cleaned_items.append((w, float(item['start']), float(item['end'])))
+        if cleaned_items:
+            groups = [cleaned_items[i:i + 4] for i in range(0, len(cleaned_items), 4)]
+            events = []
+            for group in groups:
+                for w_idx, (_, w_start, w_end) in enumerate(group):
+                    if w_end - w_start < 0.02:
+                        continue
+                    rendered = []
+                    for idx, (word, _, _) in enumerate(group):
+                        if idx == w_idx:
+                            rendered.append(r'{\fscx110\fscy110\t(0,85,\fscx100\fscy100)\c&H0038D9FF&}' + word + r'{\c&H00FFFFFF&}')
+                        else:
+                            rendered.append(word)
+                    events.append(f"Dialogue: 0,{_ass_time(w_start)},{_ass_time(w_end)},Default,,0,0,0,,{' '.join(rendered)}")
+            if events:
+                return events
+
     words = [sanitize_ass_text(w) for w in str(cue['text']).split() if sanitize_ass_text(w)]
     if not words:
         return []
@@ -307,6 +331,186 @@ def render_title_card(output_path, width, height, duration, title, subtitle='', 
         ], folder)
     finally:
         ass_path.unlink(missing_ok=True)
+    return output_path
+
+
+def render_scene_card(
+    output_path,
+    width,
+    height,
+    duration,
+    heading,
+    body='',
+    badge='',
+    background='#0f172a',
+    secondary='#1e293b',
+    accent='#38bdf8',
+    work_dir=None,
+):
+    """Render a multi-band motion-ready procedural visual scene card with badge, heading, and body."""
+    background = hex_color(background, 'background')
+    secondary = hex_color(secondary, 'secondary')
+    accent = hex_color(accent, 'accent')
+    duration = number(duration, 'scene card duration', 0.5, 60.0)
+    if not isinstance(heading, str) or not heading.strip() or len(heading) > 140:
+        raise ValueError('Scene heading must be 1–140 characters')
+    if not isinstance(body, str) or len(body) > 260:
+        raise ValueError('Scene body must be text of at most 260 characters')
+    if not isinstance(badge, str) or len(badge) > 40:
+        raise ValueError('Scene badge must be text of at most 40 characters')
+
+    output_path = Path(output_path)
+    folder = Path(work_dir) if work_dir else output_path.parent
+    folder.mkdir(parents=True, exist_ok=True)
+
+    accent_bgr = _ass_bgr(accent)
+    h_text = sanitize_ass_text(heading.strip())
+    b_text = sanitize_ass_text(body.strip())
+    k_text = sanitize_ass_text(badge.strip().upper())
+
+    min_dim = min(width, height)
+    heading_size = max(18, round(min_dim * 0.068))
+    body_size = max(13, round(min_dim * 0.038))
+    badge_size = max(12, round(min_dim * 0.028))
+    margin_x = max(24, round(width * 0.09))
+
+    events = []
+    if k_text:
+        badge_y = round(height * 0.30)
+        events.append(f'Dialogue: 2,{_ass_time(0)},{_ass_time(duration)},Badge,,0,0,0,,{{\\pos({width // 2},{badge_y})}}{k_text}')
+    head_y = round(height * 0.44)
+    events.append(f'Dialogue: 2,{_ass_time(0)},{_ass_time(duration)},Heading,,0,0,0,,{{\\pos({width // 2},{head_y})}}{h_text}')
+    if b_text:
+        body_y = round(height * 0.60)
+        events.append(f'Dialogue: 2,{_ass_time(0)},{_ass_time(duration)},Body,,0,0,0,,{{\\pos({width // 2},{body_y})}}{b_text}')
+
+    ass_lines = [
+        '[Script Info]',
+        'ScriptType: v4.00+',
+        f'PlayResX: {width}',
+        f'PlayResY: {height}',
+        'WrapStyle: 1',
+        'ScaledBorderAndShadow: yes',
+        '',
+        '[V4+ Styles]',
+        'Format: Name,Fontname,Fontsize,PrimaryColour,SecondaryColour,OutlineColour,BackColour,Bold,Italic,Underline,StrikeOut,ScaleX,ScaleY,Spacing,Angle,BorderStyle,Outline,Shadow,Alignment,MarginL,MarginR,MarginV,Encoding',
+        f'Style: Badge,Sans,{badge_size},{accent_bgr},&H00FFFFFF,&H000B1120,&H80000000,-1,0,0,0,100,100,2,0,1,2,0,5,{margin_x},{margin_x},0,1',
+        f'Style: Heading,Sans,{heading_size},&H00FFFFFF,&H00FFFFFF,&H000B1120,&H80000000,-1,0,0,0,100,100,0,0,1,3,2,5,{margin_x},{margin_x},0,1',
+        f'Style: Body,Sans,{body_size},&H00E2E8F0,&H00FFFFFF,&H000B1120,&H80000000,0,0,0,0,100,100,0,0,1,2,1,5,{margin_x},{margin_x},0,1',
+        '',
+        '[Events]',
+        'Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text',
+        *events,
+    ]
+    ass_path = folder / f'{output_path.stem}.ass'
+    ass_path.write_text('\n'.join(ass_lines) + '\n', encoding='utf-8')
+
+    pad_x = round(width * 0.06)
+    pad_y = round(height * 0.22)
+    panel_w = width - pad_x * 2
+    panel_h = round(height * 0.50)
+    bar_h = max(4, round(height * 0.008))
+    bar_w = round(width * 0.22)
+    bar_x = (width - bar_w) // 2
+    bar_y = round(height * 0.52)
+    vf = (
+        f'drawbox=x={pad_x}:y={pad_y}:w={panel_w}:h={panel_h}:color={secondary}@0.82:t=fill,'
+        f'drawbox=x={pad_x}:y={pad_y}:w={panel_w}:h={panel_h}:color={accent}@0.35:t=3,'
+        f'drawbox=x={bar_x}:y={bar_y}:w={bar_w}:h={bar_h}:color={accent}:t=fill,'
+        f'ass={ass_path.name}'
+    )
+    try:
+        ff([
+            '-f', 'lavfi', '-i', f'color=c={background}:s={width}x{height}:r=30:d={duration:.3f}',
+            '-f', 'lavfi', '-i', f'anullsrc=r=48000:cl=stereo:d={duration:.3f}',
+            '-vf', vf,
+            '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest',
+            output_path.name if work_dir is None else str(output_path),
+        ], folder)
+    finally:
+        ass_path.unlink(missing_ok=True)
+    return output_path
+
+
+def render_image_clip(image_path, output_path, width, height, duration=4.0, motion='zoom_in', fit='cover', work_dir=None):
+    """Convert a still image (PNG/JPG/WebP) into a 30fps H.264/AAC video clip with optional Ken Burns motion."""
+    if motion not in MOTIONS:
+        raise ValueError(f'Unknown motion: {motion}')
+    if fit not in FIT_MODES:
+        raise ValueError(f'Unknown fit mode: {fit}')
+    duration = number(duration, 'image duration', 0.5, 120.0)
+    frames = max(15, round(duration * 30))
+    image_path = Path(image_path).resolve()
+    output_path = Path(output_path)
+    folder = Path(work_dir) if work_dir else output_path.parent
+    folder.mkdir(parents=True, exist_ok=True)
+
+    if fit == 'blur_fill':
+        vf_parts = [
+            '[0:v:0]split=2[vbg][vfg]',
+            f'[vbg]scale={width}:{height}:force_original_aspect_ratio=increase:force_divisible_by=2,crop={width}:{height},gblur=sigma=24,eq=brightness=-0.10[bg]',
+            f'[vfg]scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2[fg]',
+            '[bg][fg]overlay=(W-w)/2:(H-h)/2,setsar=1[vbase]',
+        ]
+        tail = motion_filters(motion, width, height, frames) + [f'trim=end_frame={frames}', 'setpts=N/(30*TB)', 'format=yuv420p']
+        vf_parts.append('[vbase]' + ','.join(tail) + '[v]')
+        fc = ';'.join(vf_parts)
+    else:
+        size = (
+            f'scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=#0b1120'
+            if fit == 'contain' else
+            f'scale={width}:{height}:force_original_aspect_ratio=increase:force_divisible_by=2,crop={width}:{height}'
+        )
+        chain = [size, 'setsar=1', *motion_filters(motion, width, height, frames), f'trim=end_frame={frames}', 'setpts=N/(30*TB)', 'format=yuv420p']
+        fc = '[0:v:0]' + ','.join(chain) + '[v]'
+
+    ff([
+        '-loop', '1', '-framerate', '30', '-t', f'{duration:.3f}', '-i', str(image_path),
+        '-f', 'lavfi', '-i', f'anullsrc=r=48000:cl=stereo:d={duration:.3f}',
+        '-filter_complex', fc,
+        '-map', '[v]', '-map', '1:a:0',
+        '-c:v', 'libx264', '-preset', 'fast', '-crf', '18', '-pix_fmt', 'yuv420p',
+        '-c:a', 'aac', '-b:a', '128k', '-t', f'{duration:.3f}',
+        output_path.name if work_dir is None else str(output_path),
+    ], folder)
+    return output_path
+
+
+AMBIENT_MOODS = {
+    'cinematic': (110.0, 164.81, 220.0, 261.63, 0.22),
+    'viral_reel': (130.81, 196.0, 261.63, 329.63, 0.45),
+    'tutorial': (146.83, 220.0, 293.66, 369.99, 0.18),
+    'documentary': (98.0, 146.83, 196.0, 246.94, 0.15),
+    'noir_trailer': (82.41, 123.47, 155.56, 196.0, 0.12),
+}
+
+
+def render_ambient_music(output_path, duration=30.0, mood='cinematic', work_dir=None):
+    """Synthesize a warm, subtle royalty-free ambient harmonic pad locally with zero network downloads."""
+    if mood not in AMBIENT_MOODS:
+        raise ValueError(f'Ambient mood must be one of {", ".join(AMBIENT_MOODS)}')
+    duration = number(duration, 'ambient duration', 1.0, 600.0)
+    f1, f2, f3, f4, pulse_hz = AMBIENT_MOODS[mood]
+    output_path = Path(output_path)
+    folder = Path(work_dir) if work_dir else output_path.parent
+    folder.mkdir(parents=True, exist_ok=True)
+    # Soft layered harmonic chord with slow LFO breath and stereo micro-detuning.
+    expr_l = (
+        f"0.18*(0.75+0.25*sin(2*PI*{pulse_hz}*t))*"
+        f"(0.40*sin(2*PI*{f1}*t)+0.28*sin(2*PI*{f2}*t)+0.20*sin(2*PI*{f3}*t)+0.12*sin(2*PI*{f4}*t))"
+    )
+    expr_r = (
+        f"0.18*(0.75+0.25*cos(2*PI*{pulse_hz}*t))*"
+        f"(0.40*sin(2*PI*{f1 + 0.4}*t)+0.28*sin(2*PI*{f2 - 0.3}*t)+0.20*sin(2*PI*{f3 + 0.5}*t)+0.12*sin(2*PI*{f4}*t))"
+    )
+    fade_d = min(1.0, duration * 0.2)
+    af = f"lowpass=f=900,afade=t=in:st=0:d={fade_d:.3f},afade=t=out:st={max(0.0, duration - fade_d):.3f}:d={fade_d:.3f}"
+    ff([
+        '-f', 'lavfi', '-i', f"aevalsrc='{expr_l}|{expr_r}':s=48000:d={duration:.3f}",
+        '-af', af,
+        '-c:a', 'pcm_s16le', '-ar', '48000', '-ac', '2',
+        output_path.name if work_dir is None else str(output_path),
+    ], folder)
     return output_path
 
 

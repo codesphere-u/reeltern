@@ -9,8 +9,8 @@
 **Local video editing · Reversible decisions · AI through MCP**
 
 [![Tests](https://github.com/codesphere-u/reeltern/actions/workflows/tests.yml/badge.svg)](https://github.com/codesphere-u/reeltern/actions/workflows/tests.yml)
-[![Version](https://img.shields.io/badge/preview-v0.7.0-153b38?style=flat-square&labelColor=172333)](CHANGELOG.md)
-[![MCP](https://img.shields.io/badge/MCP-31_tools_Grade_A-2f665a?style=flat-square&labelColor=172333)](docs/mcp.md)
+[![Version](https://img.shields.io/badge/preview-v0.8.0-153b38?style=flat-square&labelColor=172333)](CHANGELOG.md)
+[![MCP](https://img.shields.io/badge/MCP-36_tools_Grade_A-2f665a?style=flat-square&labelColor=172333)](docs/mcp.md)
 [![License](https://img.shields.io/badge/license-GPL_3.0_or_later-365b79?style=flat-square&labelColor=172333)](LICENSE)
 
 [**Live Showcase & Downloads**](https://codesphere-u.github.io/reeltern/) &nbsp;·&nbsp; [**Get started**](#get-started) &nbsp;·&nbsp; [**Connect your AI**](#connect-your-ai) &nbsp;·&nbsp; [**Read the docs**](docs/README.md) &nbsp;·&nbsp; [**Build with us**](#build-with-us)
@@ -24,7 +24,7 @@ Reeltern gives people and AI assistants the same editing engine. Select moments 
 **The idea:** an AI edit should come with source evidence, a reversible plan, and a result you can check.
 
 > [!NOTE]
-> **Early preview, actively being built.** The core suite passes all 59 automated tests locally (including live in-window `PreviewEngine` compositing, `blur_fill` portrait pixel halos, animated progress bar & kinetic ASS pixels, Ken Burns camera motion, sidechain-ducked music mix, desktop Studio NLE workstation actions, and stdio MCP checks). Optional enhancement adapters remain experimental. [See exactly what is tested →](VALIDATION.md)
+> **Early preview, actively being built.** The core suite passes all 64 automated tests locally (including zero-to-video Autopilot with per-scene TTS + word-timed kinetic ASS captions, closed-loop self-healing QA auto-repair, multi-track narration + sidechain-ducked music mix, image-to-motion clips, local Web Studio & REST API, live in-window `PreviewEngine` compositing, `blur_fill` portrait pixel halos, Ken Burns camera motion, desktop Studio NLE workstation actions, and 36-tool stdio MCP checks). Optional enhancement adapters remain experimental. [See exactly what is tested →](VALIDATION.md)
 
 ## An edit is more than an output file
 

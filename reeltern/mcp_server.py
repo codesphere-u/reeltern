@@ -128,11 +128,11 @@ def create_server(workspace, media_root, agent_model=None, ollama_url="http://12
 
     @server.tool(annotations=read, structured_output=False)
     def capabilities() -> dict:
-        """List supported editing tools, presets, effects, director profiles, and limits."""
+        """List supported editing tools, presets, effects, director profiles, autopilot, and limits."""
         try:
             ver = _metadata.version('reeltern')
         except _metadata.PackageNotFoundError:
-            ver = '0.7.0'
+            ver = '0.8.0'
         return {
             'version': ver,
             'editorial_agent_enabled': agent is not None,
@@ -146,10 +146,17 @@ def create_server(workspace, media_root, agent_model=None, ollama_url="http://12
             'caption_modes': ['soft', 'burn', 'both', 'none'],
             'caption_styles': ['clean', 'boxed', 'bold', 'kinetic'],
             'director_styles': ['cinematic', 'viral_reel', 'tutorial', 'documentary', 'noir_trailer'],
+            'autopilot': {
+                'llm_providers': ['auto', 'offline', 'ollama', 'openai', 'anthropic', 'gemini'],
+                'voice_engines': ['auto', 'macos_say', 'edge', 'openai', 'synth'],
+                'media_sources': ['auto', 'local', 'pexels', 'pixabay', 'procedural'],
+            },
             'editing': [
                 'blur_fill vertical framing', 'Ken Burns zoom & pan motion', 'AI director compose_video',
                 'kinetic word-highlight captions', 'sidechain-ducked music bed mix', 'voice cleanup & loudnorm',
                 'ebur128 & exposure render QA', 'contact sheet & scene detection',
+                'zero-to-video autopilot', 'dedicated voiceover narration track', 'closed-loop self-healing QA',
+                'image-to-motion clips',
             ],
             'max_clips': 200,
             'max_queued_jobs': 8,
@@ -168,6 +175,16 @@ def create_server(workspace, media_root, agent_model=None, ollama_url="http://12
     ) -> dict:
         """Import a WAV, MP3, M4A, AAC, FLAC, or OGG soundtrack inside media root."""
         return await _run_bg(ws.import_audio, path)
+
+    @server.tool(annotations=write, structured_output=False)
+    async def import_image(
+        path: Annotated[str, Field(description='Image path inside media root')],
+        duration: Annotated[float, Field(ge=0.5, le=120.0, description='Clip duration sec')] = 4.0,
+        preset: Annotated[PresetType, Field(description='Output frame preset')] = 'reels',
+        motion: Annotated[MotionType, Field(description='Ken Burns camera motion')] = 'zoom_in',
+    ) -> dict:
+        """Import a PNG/JPG/WebP image as a cached 30fps Ken Burns motion video asset."""
+        return await _run_bg(ws.import_image, path, duration, preset, motion)
 
     @server.tool(annotations=read, structured_output=False)
     def list_assets() -> list[dict]:
@@ -392,6 +409,63 @@ def create_server(workspace, media_root, agent_model=None, ollama_url="http://12
         """Inspect finished video exposure, black frames, EBU loudness, contact sheet, and fixes."""
         from .director import audit_job_render
         return await _run_bg(audit_job_render, ws, renderer, job_id)
+
+    @server.tool(annotations=write, structured_output=False)
+    async def self_heal_render(
+        job_id: Annotated[str, Field(description='Completed render job ID')],
+        max_rounds: Annotated[int, Field(ge=1, le=4, description='Max auto-repair rounds')] = 2,
+        preview: Annotated[bool, Field(description='Use half-res preview during healing')] = False,
+    ) -> dict:
+        """Autonomously audit a completed render, apply QA repairs as child plans, and re-render."""
+        from .autopilot import self_heal_job
+        return await _run_bg(lambda: self_heal_job(ws, renderer, job_id, max_rounds=max_rounds, preview=preview))
+
+    @server.tool(annotations=read, structured_output=False)
+    async def generate_storyboard(
+        topic: Annotated[str, Field(min_length=1, max_length=500, description='Video topic or brief')],
+        script: Annotated[str, Field(max_length=12000, description='Optional custom narration script')] = '',
+        director_style: Annotated[DirectorStyleType, Field(description='Production style')] = 'viral_reel',
+        target_seconds: Annotated[float, Field(ge=5.0, le=600.0, description='Target video length sec')] = 25.0,
+        llm_provider: Annotated[Literal['auto', 'offline', 'ollama', 'openai', 'anthropic', 'gemini'], Field(description='Scriptwriter backend')] = 'auto',
+    ) -> dict:
+        """Generate a validated scene-by-scene storyboard, visual queries, and social metadata pack."""
+        from .scriptwriter import create_storyboard
+        return await _run_bg(
+            lambda: create_storyboard(
+                topic, script=script, style=director_style,
+                target_seconds=target_seconds, llm_provider=llm_provider,
+            )
+        )
+
+    @server.tool(annotations=write, structured_output=False)
+    async def autopilot_video(
+        topic: Annotated[str, Field(min_length=1, max_length=500, description='Video topic or brief')],
+        script: Annotated[str, Field(max_length=12000, description='Optional custom script')] = '',
+        director_style: Annotated[DirectorStyleType, Field(description='Production style')] = 'viral_reel',
+        preset: Annotated[PresetType | None, Field(description='Optional output preset override')] = None,
+        target_seconds: Annotated[float, Field(ge=5.0, le=600.0, description='Target length sec')] = 20.0,
+        voice_engine: Annotated[Literal['auto', 'macos_say', 'edge', 'openai', 'synth'], Field(description='Voiceover TTS engine')] = 'auto',
+        media_source: Annotated[Literal['auto', 'local', 'pexels', 'pixabay', 'procedural'], Field(description='Visual sourcing strategy')] = 'auto',
+        render: Annotated[bool, Field(description='Render preview + closed-loop QA immediately')] = True,
+    ) -> dict:
+        """Autonomously create a complete verified video from a topic: script, TTS, visuals, plan, render, and QA."""
+        from .autopilot import autopilot_produce
+        return await _run_bg(
+            lambda: autopilot_produce(
+                ws, topic, script=script, director_style=director_style, preset=preset,
+                target_seconds=target_seconds, voice_engine=voice_engine,
+                media_source=media_source, ambient_music=True,
+                render=render, preview=True, self_heal=True, renderer=renderer,
+            )
+        )
+
+    @server.tool(annotations=read, structured_output=False)
+    def list_autopilot_runs(
+        limit: Annotated[int, Field(ge=1, le=100, description='Max runs 1–100')] = 20,
+    ) -> list[dict]:
+        """List recent autonomous autopilot production runs, scores, and output paths."""
+        from .autopilot import list_autopilot_runs as _list_runs
+        return _list_runs(ws, limit=limit)
 
     @server.tool(annotations=write, structured_output=False)
     def register_transcript(

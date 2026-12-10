@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.8.0 — 10 December 2026
+
+- **Zero-to-Video Autonomous Autopilot (`reeltern/autopilot.py`, `scriptwriter.py`, `llm_providers.py`, `tts.py`, `sourcing.py`):**
+  - Added end-to-end `autopilot_produce` (`reeltern autopilot` / MCP `autopilot_video` / Web Studio): turns a topic or custom script (with `[pause:Xs]` tags) into a validated scene-by-scene storyboard, per-scene voiceover synthesis (`macos_say`, `edge`, `openai`, or offline `synth`) with exact duration and word-level timing, intelligent visual B-roll matching (`local` library + image-to-motion, optional `pexels`/`pixabay` stock with clean public attribution, or styled procedural motion cards), deterministic sidechain-ducked ambient BGM, immutable multi-track Reeltern plans, multi-format batch exports (`--formats reels,fhd,square`), and platform-ready social metadata packs.
+  - Added pluggable SSRF-safe LLM scriptwriter backends (`offline`, `ollama`, `openai`, `anthropic`, `gemini`) with zero required cloud keys.
+- **Closed-Loop Self-Healing QA (`reeltern/director.py`, `reeltern/autopilot.py`):**
+  - Upgraded `audit_job_render` with a deterministic 0–100 `quality_score`, letter grade (`A`–`F`), and structured `repair_actions`.
+  - Added `auto_repair_plan` and `self_heal_job` (`reeltern heal` / MCP `self_heal_render`): automatically diagnoses low brightness, overexposure, black leader/fade frames, quiet audio, or clipping true peaks, generates a reversible child repair plan, re-renders reusing cached segments, and re-audits.
+- **Multi-Track Narration, Word-Timed Kinetic Captions & Image Clips (`workspace.py`, `render.py`, `transcript.py`, `effects.py`):**
+  - Added dedicated voiceover track support (`narration_asset_id`, `narration_volume`, `clip_audio_volume`) to immutable v2 plans and the FFmpeg renderer, sidechain-ducking background music directly under narration.
+  - Extended transcripts with optional word-level timestamps powering real word-timed `kinetic` ASS captions and narration-track caption sync.
+  - Added `import_image`, `create_scene_card`, and `create_ambient_music` to `Workspace`.
+- **Local Web Studio & JSON REST API (`reeltern/web_server.py`, `reeltern web`):**
+  - Added a zero-Node loopback (`127.0.0.1`) Web Studio and REST API (`/api/storyboard`, `/api/autopilot`, `/api/runs`, `/api/jobs/{id}/video`, `/api/jobs/{id}/contact-sheet`, `/api/jobs/{id}/self-heal`) sharing the core `Workspace` and single `Renderer`.
+- **Expanded MCP Server (`reeltern/mcp_server.py`, `docs/mcp-tools.json`):**
+  - Expanded from 31 to 36 Grade-A MCP tools (`import_image`, `generate_storyboard`, `autopilot_video`, `self_heal_render`, `list_autopilot_runs`), all within the 8-parameter schema bound, backed by 64 passing automated tests.
+
 ## 0.7.0 — 15 November 2026
 
 - **Real-Time Program Monitor Compositor (`reeltern/preview.py`):**

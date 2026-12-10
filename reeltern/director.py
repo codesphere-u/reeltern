@@ -299,27 +299,52 @@ def audit_job_render(ws, renderer, job_id):
 
     issues = []
     suggestions = []
+    repair_actions = []
+    score = 100
+
     if visual['luma_avg'] < 0.14:
         issues.append(f"Low average brightness ({visual['luma_avg']:.2f})")
         suggestions.append('Use style_clip with brightness=0.06 or grade="studio".')
+        repair_actions.append({'action': 'boost_brightness', 'delta': 0.08, 'grade': 'studio'})
+        score -= 22
     elif visual['luma_avg'] > 0.88:
         issues.append(f"Overexposed highlights (luma_avg={visual['luma_avg']:.2f})")
         suggestions.append('Lower brightness or switch from "vivid" to "cinematic".')
+        repair_actions.append({'action': 'reduce_brightness', 'delta': -0.08, 'grade': 'cinematic'})
+        score -= 20
+    if visual['contrast_score'] < 0.05:
+        score -= 8
     if visual['black_frames'] > 0:
         issues.append(f"{visual['black_frames']} near-black frame(s) detected in samples")
         suggestions.append('Trim silent black leader/tail or shorten fade durations.')
+        repair_actions.append({'action': 'remove_black_frames', 'count': visual['black_frames']})
+        score -= min(28, 12 * visual['black_frames'])
     if loudness['has_audio'] and loudness['lufs'] is not None:
         if loudness['lufs'] < -23.0:
             issues.append(f"Quiet integrated audio ({loudness['lufs']:.1f} LUFS)")
             suggestions.append('Enable normalize_audio=true via apply_timeline_style.')
+            repair_actions.append({'action': 'normalize_loudness'})
+            score -= 20
+        elif loudness['lufs'] > -11.0:
+            issues.append(f"Overly hot integrated audio ({loudness['lufs']:.1f} LUFS)")
+            suggestions.append('Enable normalize_audio=true (-16 LUFS target).')
+            repair_actions.append({'action': 'normalize_loudness'})
+            score -= 15
         if loudness['true_peak_db'] is not None and loudness['true_peak_db'] > -0.3:
             issues.append(f"Audio true peak near clipping ({loudness['true_peak_db']:.1f} dBFS)")
             suggestions.append('Lower clip volume or enable normalize_audio=true (-1.5 dBTP ceiling).')
+            repair_actions.append({'action': 'prevent_clipping'})
+            score -= 20
+
+    score = max(0, min(100, int(round(score))))
+    grade_letter = 'A' if score >= 90 else ('B' if score >= 80 else ('C' if score >= 68 else ('D' if score >= 55 else 'F')))
 
     report = {
         'job_id': job_id,
         'plan_id': state['plan_id'],
         'passed': len(issues) == 0,
+        'quality_score': score,
+        'grade_letter': grade_letter,
         'luma_avg': visual['luma_avg'],
         'contrast_score': visual['contrast_score'],
         'black_frames': visual['black_frames'],
@@ -330,6 +355,75 @@ def audit_job_render(ws, renderer, job_id):
         'thumb_count': len(thumbs),
         'issues': issues,
         'suggestions': suggestions,
+        'repair_actions': repair_actions,
     }
     atomic_json(ws.root / 'jobs' / job_id / 'audit.json', report)
     return report
+
+
+def auto_repair_plan(ws, plan_id, audit_report):
+    """Create a deterministic child revision repairing audited exposure, black-frame, or loudness issues."""
+    actions = audit_report.get('repair_actions') or []
+    if not actions:
+        return None
+    plan = ws.plan(plan_id)
+    clips = ws._raw_clips(plan)
+    opts = ws.plan_options(plan)
+    applied = []
+
+    for item in actions:
+        act = item.get('action')
+        if act == 'boost_brightness':
+            delta = float(item.get('delta', 0.08))
+            for clip in clips:
+                cur_b = float(clip.get('brightness', 0.0))
+                clip['brightness'] = round(min(0.35, cur_b + delta), 3)
+                if clip.get('grade') in (None, 'none', 'moody', 'noir'):
+                    clip['grade'] = 'studio'
+            applied.append(f'boosted brightness (+{delta:.2f}) / studio grade')
+        elif act == 'reduce_brightness':
+            delta = float(item.get('delta', -0.08))
+            for clip in clips:
+                cur_b = float(clip.get('brightness', 0.0))
+                clip['brightness'] = round(max(-0.35, cur_b + delta), 3)
+                if clip.get('grade') == 'vivid':
+                    clip['grade'] = 'cinematic'
+            applied.append(f'reduced brightness ({delta:.2f})')
+        elif act == 'remove_black_frames':
+            for clip in clips:
+                if float(clip.get('fade_in', 0.0)) > 0.0:
+                    clip['fade_in'] = 0.0
+                if float(clip.get('fade_out', 0.0)) > 0.0:
+                    clip['fade_out'] = 0.0
+                if clip['end'] - clip['start'] >= 1.2:
+                    clip['start'] = round(clip['start'] + 0.12, 3)
+                    clip['end'] = round(clip['end'] - 0.12, 3)
+            applied.append('removed black fade/edge leader frames')
+        elif act == 'normalize_loudness':
+            opts['normalize_audio'] = True
+            opts['voice_cleanup'] = True
+            applied.append('enabled EBU R128 loudness normalization + voice cleanup')
+        elif act == 'prevent_clipping':
+            opts['normalize_audio'] = True
+            if 'narration_asset_id' in opts:
+                cur_nv = float(opts.get('narration_volume', 1.0))
+                opts['narration_volume'] = round(max(0.5, cur_nv * 0.85), 3)
+            else:
+                for clip in clips:
+                    cur_v = float(clip.get('volume', 1.0))
+                    clip['volume'] = round(max(0.4, cur_v * 0.85), 3)
+            applied.append('reduced peak gain + enabled -1.5 dBTP limiter')
+
+    if not applied:
+        return None
+
+    repaired = ws.create_plan(
+        clips,
+        preset=plan['preset'],
+        fit=plan['fit'],
+        parent=plan['id'],
+        notes='Autonomous QA repair: ' + '; '.join(applied),
+        transcript_ids=plan.get('transcript_ids'),
+        **opts,
+    )
+    return {'plan': repaired, 'applied_repairs': applied}

@@ -87,6 +87,9 @@ class Renderer:
             music_asset_id = plan.get('music_asset_id')
             if music_asset_id:
                 assets[music_asset_id] = self.ws.asset(music_asset_id, verify=True)
+            narration_asset_id = plan.get('narration_asset_id')
+            if narration_asset_id:
+                assets[narration_asset_id] = self.ws.asset(narration_asset_id, verify=True)
             w, h = PRESETS[plan['preset']]
             if state['preview']:
                 w, h = w // 2, h // 2
@@ -219,6 +222,8 @@ class Renderer:
             progress_color = plan.get('progress_color', '#38bdf8')
             music_volume = float(plan.get('music_volume', 0.18))
             music_ducking = bool(plan.get('music_ducking', True))
+            narration_volume = float(plan.get('narration_volume', 1.0))
+            clip_audio_volume = float(plan.get('clip_audio_volume', 1.0))
             captions = [] if caption_mode == 'none' else timeline_captions(self.ws, plan)
             burn_captions = bool(captions and caption_mode in ('burn', 'both'))
             soft_captions = bool(captions and caption_mode in ('soft', 'both'))
@@ -229,7 +234,11 @@ class Renderer:
                 (folder / 'captions.ass').write_text(build_captions_ass(w, h, captions, style=caption_style), encoding='utf-8')
 
             use_xfade = transition != 'cut' and len(segments) > 1
-            needs_reencode = use_xfade or burn_captions or normalize_audio or voice_cleanup or progress_bar or bool(music_asset_id)
+            needs_reencode = (
+                use_xfade or burn_captions or normalize_audio or voice_cleanup
+                or progress_bar or bool(music_asset_id) or bool(narration_asset_id)
+                or abs(clip_audio_volume - 1.0) > 1e-4
+            )
             dur = float(plan['duration'])
             if not needs_reencode:
                 subtitle_args = ['-i', folder / 'captions.srt'] if soft_captions else []
@@ -245,6 +254,7 @@ class Renderer:
                     xfade_name = TRANSITIONS[transition]
                     running_dur = plan['clips'][0]['frames'] / 30
                     v_cur, a_cur = '0:v:0', '0:a:0'
+                    keep_clip_audio = not (narration_asset_id and clip_audio_volume <= 0.001)
                     for i in range(1, len(segments)):
                         prev_dur = plan['clips'][i - 1]['frames'] / 30
                         cur_dur = plan['clips'][i]['frames'] / 30
@@ -253,9 +263,11 @@ class Renderer:
                         offset = max(0.0, running_dur - overlap)
                         v_next, a_next = f'vx{i}', f'ax{i}'
                         filter_steps.append(f'[{v_cur}][{i}:v:0]xfade=transition={xfade_name}:duration={overlap:.4f}:offset={offset:.4f}[{v_next}]')
-                        filter_steps.append(f'[{a_cur}][{i}:a:0]acrossfade=d={overlap:.4f}[{a_next}]')
+                        if keep_clip_audio:
+                            filter_steps.append(f'[{a_cur}][{i}:a:0]acrossfade=d={overlap:.4f}[{a_next}]')
+                            a_cur = a_next
                         running_dur = offset + cur_dur
-                        v_cur, a_cur = v_next, a_next
+                        v_cur = v_next
                     next_idx = len(segments)
                 else:
                     inputs += ['-f', 'concat', '-safe', '1', '-i', listing]
@@ -272,9 +284,35 @@ class Renderer:
                     filter_steps.append(f'[{v_cur}]ass=captions.ass[vout]')
                     v_cur = 'vout'
 
-                if voice_cleanup:
-                    filter_steps.append(f'[{a_cur}]highpass=f=85,acompressor=threshold=-20dB:ratio=3:attack=10:release=120[aclean]')
-                    a_cur = 'aclean'
+                if narration_asset_id:
+                    narr_idx = next_idx
+                    next_idx += 1
+                    inputs += ['-protocol_whitelist', 'file,pipe', '-i', self.ws.path('assets', narration_asset_id, '.media')]
+                    narr_chain = [
+                        'aresample=48000',
+                        'aformat=channel_layouts=stereo',
+                        'apad',
+                        f'atrim=duration={dur:.4f}',
+                        'asetpts=PTS-STARTPTS',
+                    ]
+                    if abs(narration_volume - 1.0) > 1e-4:
+                        narr_chain.append(f'volume={narration_volume:.4f}')
+                    if voice_cleanup:
+                        narr_chain.append('highpass=f=85,acompressor=threshold=-20dB:ratio=3:attack=10:release=120')
+                    filter_steps.append(f'[{narr_idx}:a:0]' + ','.join(narr_chain) + '[narr]')
+                    if clip_audio_volume > 0.001:
+                        filter_steps.append(f'[{a_cur}]volume={clip_audio_volume:.4f}[aclip]')
+                        filter_steps.append(f'[narr][aclip]amix=inputs=2:duration=first:normalize=0,atrim=duration={dur:.4f}[avox]')
+                        a_cur = 'avox'
+                    else:
+                        a_cur = 'narr'
+                else:
+                    if abs(clip_audio_volume - 1.0) > 1e-4:
+                        filter_steps.append(f'[{a_cur}]volume={clip_audio_volume:.4f}[aclip]')
+                        a_cur = 'aclip'
+                    if voice_cleanup:
+                        filter_steps.append(f'[{a_cur}]highpass=f=85,acompressor=threshold=-20dB:ratio=3:attack=10:release=120[aclean]')
+                        a_cur = 'aclean'
 
                 if music_asset_id:
                     music_idx = next_idx
@@ -337,6 +375,8 @@ class Renderer:
                 verified.append(f'burned-in {caption_style} captions')
             if voice_cleanup:
                 verified.append('voice cleanup EQ/compressor')
+            if narration_asset_id:
+                verified.append('dedicated voiceover narration track')
             if music_asset_id:
                 verified.append('music bed (sidechain ducked)' if music_ducking else 'music bed mix')
             if normalize_audio:

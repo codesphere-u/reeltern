@@ -3,28 +3,48 @@ import re
 from .media import atomic_json, key, number
 
 
-def register(ws, asset_id, cues):
+def register(ws, asset_id, cues, provenance='User-supplied transcript; not verified against speech'):
     asset = ws.asset(asset_id, verify=True)
     if not isinstance(cues, list) or not 1 <= len(cues) <= 10000:
         raise ValueError('Transcript requires 1–10000 cues')
+    if not isinstance(provenance, str) or not provenance.strip() or len(provenance) > 300:
+        raise ValueError('Provenance must be text of 1–300 characters')
     normalized = []
     previous_end = 0.0
     for index, cue in enumerate(cues):
-        if not isinstance(cue, dict) or set(cue) != {'start', 'end', 'text'}:
-            raise ValueError('Each cue requires exactly start, end and text')
-        start = number(cue['start'], 'cue start', 0, asset['duration'])
-        end = number(cue['end'], 'cue end', 0, asset['duration'])
+        if not isinstance(cue, dict) or not {'start', 'end', 'text'}.issubset(cue) or set(cue) - {'start', 'end', 'text', 'words'}:
+            raise ValueError('Each cue requires start, end and text (plus optional words)')
+        start = number(cue['start'], 'cue start', 0, asset['duration'] + 0.05)
+        start = min(start, asset['duration'])
+        end = number(cue['end'], 'cue end', 0, asset['duration'] + 0.05)
+        end = min(end, asset['duration'])
         text = cue['text']
         if not isinstance(text, str) or not text.strip() or len(text) > 2000:
             raise ValueError('Cue text must contain 1–2000 characters')
         if end <= start or start < previous_end - .000001:
             raise ValueError('Cues must be chronological, non-overlapping and have positive duration')
         text = ' '.join(text.split())
-        normalized.append({'id': f'c{index+1:05d}', 'start': start, 'end': end, 'text': text})
+        entry = {'id': f'c{index+1:05d}', 'start': start, 'end': end, 'text': text}
+        if 'words' in cue and cue['words'] is not None:
+            raw_words = cue['words']
+            if not isinstance(raw_words, list) or len(raw_words) > 500:
+                raise ValueError('Cue words must be a list of at most 500 items')
+            norm_words = []
+            for w in raw_words:
+                if not isinstance(w, dict) or set(w) != {'word', 'start', 'end'}:
+                    raise ValueError('Each word timing requires word, start and end')
+                ws_t = number(w['start'], 'word start', max(0.0, start - 0.05), end + 0.05)
+                we_t = number(w['end'], 'word end', max(0.0, start - 0.05), end + 0.05)
+                if we_t <= ws_t or not isinstance(w['word'], str) or not w['word'].strip():
+                    raise ValueError('Invalid word timing entry')
+                norm_words.append({'word': w['word'].strip(), 'start': max(start, ws_t), 'end': min(end, we_t)})
+            if norm_words:
+                entry['words'] = norm_words
+        normalized.append(entry)
         previous_end = end
     if sum(len(c['text']) for c in normalized) > 1_000_000:
         raise ValueError('Transcript text limit is one million characters')
-    value = {'asset_id': asset_id, 'cues': normalized, 'provenance': 'User-supplied transcript; not verified against speech'}
+    value = {'asset_id': asset_id, 'cues': normalized, 'provenance': provenance.strip()}
     value['id'] = key(value)
     atomic_json(ws.path('transcripts', value['id']), value)
     return value
@@ -89,6 +109,28 @@ def parse_srt(text):
 def timeline_captions(ws, plan):
     transcripts = [get(ws, identifier) for identifier in plan.get('transcript_ids', [])]
     cues = []
+    narration_id = plan.get('narration_asset_id')
+    plan_dur = float(plan['duration'])
+    if narration_id:
+        for transcript in transcripts:
+            if transcript['asset_id'] != narration_id:
+                continue
+            for cue in transcript['cues']:
+                out_start = max(0.0, float(cue['start']))
+                out_end = min(plan_dur, float(cue['end']))
+                if out_end - out_start >= 0.001:
+                    item = {'start': out_start, 'end': out_end, 'text': cue['text']}
+                    if cue.get('words'):
+                        words = []
+                        for w in cue['words']:
+                            ws_t = max(out_start, float(w['start']))
+                            we_t = min(out_end, float(w['end']))
+                            if we_t - ws_t >= 0.001:
+                                words.append({'word': w['word'], 'start': ws_t, 'end': we_t})
+                        if words:
+                            item['words'] = words
+                    cues.append(item)
+
     for clip in plan['clips']:
         for transcript in transcripts:
             if transcript['asset_id'] != clip['asset_id']:
@@ -100,7 +142,20 @@ def timeline_captions(ws, plan):
                 out_start = clip['timeline_start'] + (start-clip['start']) / clip['speed']
                 out_end = min(clip['timeline_start'] + clip['frames']/30, clip['timeline_start'] + (end-clip['start']) / clip['speed'])
                 if out_end - out_start >= .001:
-                    cues.append({'start': out_start, 'end': out_end, 'text': cue['text']})
+                    item = {'start': out_start, 'end': out_end, 'text': cue['text']}
+                    if cue.get('words'):
+                        words = []
+                        for w in cue['words']:
+                            ws_src, we_src = max(float(w['start']), clip['start']), min(float(w['end']), clip['end'])
+                            if we_src <= ws_src:
+                                continue
+                            ws_t = clip['timeline_start'] + (ws_src - clip['start']) / clip['speed']
+                            we_t = min(out_end, clip['timeline_start'] + (we_src - clip['start']) / clip['speed'])
+                            if we_t - ws_t >= 0.001:
+                                words.append({'word': w['word'], 'start': ws_t, 'end': we_t})
+                        if words:
+                            item['words'] = words
+                    cues.append(item)
     return sorted(cues, key=lambda c: c['start'])
 
 

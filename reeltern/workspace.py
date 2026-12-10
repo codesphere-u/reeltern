@@ -9,7 +9,8 @@ from .media import atomic_json, digest, key, probe, number, ff, read_json, silen
 from .effects import (
     CAPTION_MODES, CAPTION_STYLES, COLOR_GRADES, FIT_MODES, FLIPS, MOTIONS,
     ROTATIONS, TRANSITIONS, analyze_video_frames, extract_storyboard,
-    hex_color, render_title_card, waveform_peaks,
+    hex_color, render_ambient_music, render_image_clip, render_scene_card,
+    render_title_card, waveform_peaks,
 )
 
 PRESETS = {
@@ -21,13 +22,14 @@ PRESETS = {
 }
 AUDIO_EXTS = {'.wav', '.mp3', '.m4a', '.aac', '.flac', '.ogg', '.opus'}
 VIDEO_EXTS = {'.mp4', '.mov', '.mkv', '.webm', '.avi', '.m4v'}
+IMAGE_EXTS = {'.png', '.jpg', '.jpeg', '.webp', '.bmp'}
 
 
 class Workspace:
     def __init__(self, root, media_root=None):
         self.root = Path(root).expanduser().resolve()
         self.media_root = Path(media_root).expanduser().resolve() if media_root else None
-        for name in ('assets', 'plans', 'jobs', 'cache', 'analysis', 'transcripts', 'agent_runs'):
+        for name in ('assets', 'plans', 'jobs', 'cache', 'analysis', 'transcripts', 'agent_runs', 'autopilot_runs'):
             (self.root / name).mkdir(parents=True, exist_ok=True)
 
     def path(self, kind, identifier, suffix='.json'):
@@ -82,6 +84,33 @@ class Workspace:
         if path.stat().st_size > 1024**3:
             raise ValueError('Audio import limit is 1 GiB per file')
         return self._snapshot_asset(path, lambda p: probe(p, allow_audio_only=True))
+
+    def import_image(self, filename, duration=4.0, preset='reels', motion='zoom_in', fit='cover'):
+        """Import a local image (PNG/JPG/WebP/BMP) as a cached 30fps motion video asset."""
+        path = self._resolve_import_path(filename)
+        if not path.is_file() or path.suffix.lower() not in IMAGE_EXTS:
+            raise ValueError('Choose a local PNG, JPG, JPEG, WebP or BMP image')
+        if path.stat().st_size > 128 * 1024**2:
+            raise ValueError('Image import limit is 128 MiB per file')
+        if preset not in PRESETS:
+            raise ValueError('Unsupported preset')
+        width, height = PRESETS[preset]
+        img_hash = digest(path)
+        img_dir = self.root / 'analysis' / 'images'
+        img_dir.mkdir(parents=True, exist_ok=True)
+        clip_key = key({'img': img_hash, 'duration': float(duration), 'preset': preset, 'motion': motion, 'fit': fit, 'v': 1})
+        out_path = img_dir / f'img-{clip_key[:16]}.mp4'
+        if not out_path.exists():
+            render_image_clip(path, out_path, width, height, duration=duration, motion=motion, fit=fit, work_dir=img_dir)
+        previous_root = self.media_root
+        try:
+            self.media_root = None
+            asset = self.import_media(out_path)
+            asset['source_image_name'] = path.name
+            atomic_json(self.path('assets', asset['id']), asset)
+            return asset
+        finally:
+            self.media_root = previous_root
 
     def assets(self):
         return [json.loads(p.read_text()) for p in sorted((self.root / 'assets').glob('*.json'))]
@@ -141,6 +170,9 @@ class Workspace:
         music_asset_id=None,
         music_volume=0.18,
         music_ducking=True,
+        narration_asset_id=None,
+        narration_volume=1.0,
+        clip_audio_volume=1.0,
     ):
         if preset not in PRESETS or fit not in FIT_MODES:
             raise ValueError('Choose a supported preset and contain/cover/blur_fill fit')
@@ -157,10 +189,16 @@ class Workspace:
                 raise ValueError(f'{flag_name} must be a boolean')
         progress_color = hex_color(progress_color, 'progress_color')
         music_volume = number(music_volume, 'music_volume', 0.0, 1.0)
+        narration_volume = number(narration_volume, 'narration_volume', 0.0, 2.0)
+        clip_audio_volume = number(clip_audio_volume, 'clip_audio_volume', 0.0, 2.0)
         if music_asset_id is not None:
             music_asset = self.asset(music_asset_id)
             if not music_asset.get('audio'):
                 raise ValueError('Music asset must contain an audio stream')
+        if narration_asset_id is not None:
+            narration_asset = self.asset(narration_asset_id)
+            if not narration_asset.get('audio'):
+                raise ValueError('Narration asset must contain an audio stream')
         if caption_mode not in CAPTION_MODES:
             raise ValueError(f'Caption mode must be one of {", ".join(CAPTION_MODES)}')
         if caption_style not in CAPTION_STYLES:
@@ -207,6 +245,12 @@ class Workspace:
                 extra_plan_fields['music_volume'] = music_volume
             if not music_ducking:
                 extra_plan_fields['music_ducking'] = False
+        if narration_asset_id is not None:
+            extra_plan_fields['narration_asset_id'] = narration_asset_id
+            if abs(narration_volume - 1.0) > 1e-6:
+                extra_plan_fields['narration_volume'] = narration_volume
+        if abs(clip_audio_volume - 1.0) > 1e-6:
+            extra_plan_fields['clip_audio_volume'] = clip_audio_volume
 
         normalized, cursor = [], 0
         for index, clip in enumerate(clips):
@@ -343,6 +387,56 @@ class Workspace:
         finally:
             self.media_root = previous_root
 
+    def create_scene_card(
+        self,
+        heading,
+        body='',
+        badge='',
+        duration=3.5,
+        preset='reels',
+        background='#0f172a',
+        secondary='#1e293b',
+        accent='#38bdf8',
+    ):
+        """Generate and import a rich procedural scene card asset."""
+        if preset not in PRESETS:
+            raise ValueError('Unsupported preset')
+        width, height = PRESETS[preset]
+        card_dir = self.root / 'analysis' / 'cards'
+        card_dir.mkdir(parents=True, exist_ok=True)
+        card_key = key({
+            'kind': 'scene_card', 'heading': heading, 'body': body, 'badge': badge,
+            'duration': float(duration), 'preset': preset, 'background': background,
+            'secondary': secondary, 'accent': accent,
+        })
+        out_path = card_dir / f'scene-{card_key[:16]}.mp4'
+        if not out_path.exists():
+            render_scene_card(
+                out_path, width, height, duration, heading, body=body, badge=badge,
+                background=background, secondary=secondary, accent=accent, work_dir=card_dir,
+            )
+        previous_root = self.media_root
+        try:
+            self.media_root = None
+            return self.import_media(out_path)
+        finally:
+            self.media_root = previous_root
+
+    def create_ambient_music(self, duration=30.0, mood='cinematic'):
+        """Synthesize and import a deterministic offline ambient music bed asset."""
+        music_dir = self.root / 'analysis' / 'music'
+        music_dir.mkdir(parents=True, exist_ok=True)
+        m_key = key({'kind': 'ambient_music', 'duration': round(float(duration), 2), 'mood': mood, 'v': 1})
+        out_path = music_dir / f'ambient-{mood}-{m_key[:12]}.wav'
+        if not out_path.exists():
+            render_ambient_music(out_path, duration=duration, mood=mood, work_dir=music_dir)
+        previous_root = self.media_root
+        try:
+            self.media_root = None
+            return self.import_audio(out_path)
+        finally:
+            self.media_root = previous_root
+
     def visuals_cache_id(self, identifier, thumbs=6, samples=80):
         return key({'asset': identifier, 'visuals': 2, 'thumbs': int(thumbs), 'samples': int(samples)})
 
@@ -398,6 +492,7 @@ class Workspace:
             'caption_mode', 'caption_style', 'voice_cleanup',
             'progress_bar', 'progress_color', 'music_asset_id',
             'music_volume', 'music_ducking',
+            'narration_asset_id', 'narration_volume', 'clip_audio_volume',
         ):
             if k in plan:
                 opts[k] = plan[k]
@@ -467,6 +562,10 @@ class Workspace:
         clear_music=False,
         music_volume=None,
         music_ducking=None,
+        narration_asset_id=None,
+        clear_narration=False,
+        narration_volume=None,
+        clip_audio_volume=None,
         notes='Updated timeline style',
     ):
         plan = self.plan(plan_id)
@@ -483,11 +582,16 @@ class Workspace:
             ('music_asset_id', music_asset_id),
             ('music_volume', music_volume),
             ('music_ducking', music_ducking),
+            ('narration_asset_id', narration_asset_id),
+            ('narration_volume', narration_volume),
+            ('clip_audio_volume', clip_audio_volume),
         ):
             if val is not None:
                 opts[key_name] = val
         if clear_music:
             opts.pop('music_asset_id', None)
+        if clear_narration:
+            opts.pop('narration_asset_id', None)
         return self.create_plan(
             self._raw_clips(plan),
             preset=preset or plan['preset'],
